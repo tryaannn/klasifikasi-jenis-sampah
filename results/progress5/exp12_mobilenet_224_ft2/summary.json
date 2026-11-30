@@ -1,0 +1,61 @@
+{
+  "spec": {
+    "exp_id": "exp12_mobilenet_224_ft2",
+    "title": "EXP-12: MobileNetV3 224x224 2-Stage FT-2",
+    "model_name": "mobilenet_v3_small",
+    "optimizer_name": "AdamW",
+    "lr": 0.00015,
+    "weight_decay": 0.02,
+    "batch_size": 32,
+    "max_epochs": 28,
+    "augment": true,
+    "class_weighting": false,
+    "pretrained": true,
+    "freeze_backbone": true,
+    "dropout": 0.35,
+    "image_size": 224,
+    "unfreeze_last_n": 2,
+    "label_smoothing": 0.05,
+    "use_cosine_lr": true,
+    "backbone_lr_mult": 0.3333333333333333,
+    "stage1_epochs": 8,
+    "stage1_lr": 0.001,
+    "warmup_epochs": 2,
+    "val_loss_guard_delta": 0.1,
+    "aug_policy": "standard",
+    "mixup_alpha": 0.0,
+    "mixup_prob": 0.0,
+    "random_erasing_p": 0.0,
+    "grad_clip_norm": 1.0
+  },
+  "environment": {
+    "device": "cuda",
+    "cuda_device_name": "Tesla T4",
+    "torch_version": "2.11.0+cu130",
+    "git_commit": "1d2dde1",
+    "seed": 42
+  },
+  "model_stats": {
+    "total_parameters": 1527081,
+    "trainable_parameters": 950617
+  },
+  "dataset_counts": {
+    "train": 3327,
+    "validation": 713,
+    "test_used": false
+  },
+  "best_epoch": 25,
+  "best_train_loss": 0.40294,
+  "best_train_accuracy": 0.979862,
+  "clean_train_accuracy": 0.991885,
+  "best_val_loss": 0.883559,
+  "best_val_accuracy": 0.781206,
+  "best_val_macro_f1": 0.789411,
+  "best_val_macro_precision": 0.791899,
+  "best_val_macro_recall": 0.798185,
+  "train_val_acc_gap": 0.198656,
+  "clean_train_val_gap": 0.210679,
+  "epochs_ran": 28,
+  "total_training_seconds": 404.79,
+  "best_checkpoint": "/kaggle/working/progress5_results/exp12_mobilenet_224_ft2/best_model.pt"
+}

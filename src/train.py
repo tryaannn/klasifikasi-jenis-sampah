@@ -57,6 +57,11 @@ class ExperimentSpec:
     stage1_lr: float = 1e-3
     warmup_epochs: int = 0
     val_loss_guard_delta: float = 0.0
+    aug_policy: str = "standard"
+    mixup_alpha: float = 0.0
+    mixup_prob: float = 0.0
+    random_erasing_p: float = 0.0
+    grad_clip_norm: float = 0.0
 
 
 DEFAULT_CLASS_WEIGHTS_PATH = ROOT / "results/model_design/class_weights.json"
@@ -282,6 +287,118 @@ def build_experiment_specs(config: dict[str, Any] | None = None) -> dict[str, Ex
             warmup_epochs=2,
             val_loss_guard_delta=0.10,
         ),
+        # --- Phase 4 (Progres 5): Gap Reduction, MixUp, & Camera Robustness Ablation ---
+        "exp12": ExperimentSpec(
+            exp_id="exp12_mobilenet_224_ft2",
+            title="EXP-12: MobileNetV3 224x224 2-Stage FT-2",
+            model_name="mobilenet_v3_small",
+            optimizer_name="AdamW",
+            lr=1.5e-4,
+            weight_decay=0.02,
+            batch_size=32,
+            max_epochs=28,
+            augment=True,
+            class_weighting=False,
+            pretrained=True,
+            freeze_backbone=True,
+            dropout=0.35,
+            image_size=224,
+            unfreeze_last_n=2,
+            label_smoothing=0.05,
+            use_cosine_lr=True,
+            backbone_lr_mult=1.0 / 3.0,
+            stage1_epochs=8,
+            stage1_lr=1e-3,
+            warmup_epochs=2,
+            val_loss_guard_delta=0.10,
+            grad_clip_norm=1.0,
+        ),
+        "exp13": ExperimentSpec(
+            exp_id="exp13_mobilenet_224_ft2_mixup",
+            title="EXP-13: MobileNetV3 224 FT-2 + MixUp + RE",
+            model_name="mobilenet_v3_small",
+            optimizer_name="AdamW",
+            lr=1.5e-4,
+            weight_decay=0.02,
+            batch_size=32,
+            max_epochs=28,
+            augment=True,
+            class_weighting=False,
+            pretrained=True,
+            freeze_backbone=True,
+            dropout=0.35,
+            image_size=224,
+            unfreeze_last_n=2,
+            label_smoothing=0.05,
+            use_cosine_lr=True,
+            backbone_lr_mult=1.0 / 3.0,
+            stage1_epochs=8,
+            stage1_lr=1e-3,
+            warmup_epochs=2,
+            val_loss_guard_delta=0.10,
+            mixup_alpha=0.2,
+            mixup_prob=0.5,
+            random_erasing_p=0.20,
+            grad_clip_norm=1.0,
+        ),
+        "exp14": ExperimentSpec(
+            exp_id="exp14_mobilenet_224_ft2_robust",
+            title="EXP-14: MobileNetV3 224 FT-2 + Robust Aug",
+            model_name="mobilenet_v3_small",
+            optimizer_name="AdamW",
+            lr=1.5e-4,
+            weight_decay=0.03,
+            batch_size=32,
+            max_epochs=28,
+            augment=True,
+            class_weighting=False,
+            pretrained=True,
+            freeze_backbone=True,
+            dropout=0.35,
+            image_size=224,
+            unfreeze_last_n=2,
+            label_smoothing=0.05,
+            use_cosine_lr=True,
+            backbone_lr_mult=1.0 / 3.0,
+            stage1_epochs=8,
+            stage1_lr=1e-3,
+            warmup_epochs=2,
+            val_loss_guard_delta=0.10,
+            aug_policy="robust",
+            mixup_alpha=0.2,
+            mixup_prob=0.4,
+            random_erasing_p=0.20,
+            grad_clip_norm=1.0,
+        ),
+        "exp15": ExperimentSpec(
+            exp_id="exp15_mobilenet_224_ft1_robust",
+            title="EXP-15: MobileNetV3 224 FT-1 + Robust Aug",
+            model_name="mobilenet_v3_small",
+            optimizer_name="AdamW",
+            lr=1.5e-4,
+            weight_decay=0.03,
+            batch_size=32,
+            max_epochs=28,
+            augment=True,
+            class_weighting=False,
+            pretrained=True,
+            freeze_backbone=True,
+            dropout=0.35,
+            image_size=224,
+            unfreeze_last_n=1,
+            label_smoothing=0.05,
+            use_cosine_lr=True,
+            backbone_lr_mult=0.5,
+            stage1_epochs=8,
+            stage1_lr=1e-3,
+            warmup_epochs=2,
+            val_loss_guard_delta=0.10,
+            aug_policy="robust",
+            mixup_alpha=0.2,
+            mixup_prob=0.4,
+            random_erasing_p=0.20,
+            grad_clip_norm=1.0,
+        ),
     }
 
 
@@ -446,6 +563,18 @@ def run_experiment(
         "train",
         spec.model_name,
         augment=spec.augment,
+        aug_policy=spec.aug_policy,
+        random_erasing_p=spec.random_erasing_p,
+        image_size=img_sz,
+        data_dir=data_dir,
+        split_path=split_path,
+        cache_path=cache_path,
+        preloaded_cache=preloaded_cache,
+    )
+    train_clean_ds = RealWasteDataset(
+        "train",
+        spec.model_name,
+        augment=False,
         image_size=img_sz,
         data_dir=data_dir,
         split_path=split_path,
@@ -560,15 +689,35 @@ def run_experiment(
             images = images.to(device, non_blocking=True)
             labels = labels.to(device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
-            logits = model(images)
-            loss = criterion(logits, labels)
+
+            use_mixup = (
+                spec.mixup_alpha > 0.0
+                and spec.mixup_prob > 0.0
+                and images.size(0) > 1
+                and random.random() < spec.mixup_prob
+            )
+            if use_mixup:
+                lam = float(np.random.beta(spec.mixup_alpha, spec.mixup_alpha))
+                perm = torch.randperm(images.size(0), device=device)
+                mixed_images = lam * images + (1.0 - lam) * images[perm]
+                y_a, y_b = labels, labels[perm]
+                logits = model(mixed_images)
+                loss = lam * criterion(logits, y_a) + (1.0 - lam) * criterion(logits, y_b)
+                target_for_acc = y_a if lam >= 0.5 else y_b
+            else:
+                logits = model(images)
+                loss = criterion(logits, labels)
+                target_for_acc = labels
+
             loss.backward()
+            if spec.grad_clip_norm > 0.0:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), spec.grad_clip_norm)
             optimizer.step()
 
             bs = labels.size(0)
             train_loss_sum += float(loss.item()) * bs
             preds = logits.argmax(dim=1)
-            train_correct += int((preds == labels).sum().item())
+            train_correct += int((preds == target_for_acc).sum().item())
             train_total += bs
 
         if scheduler is not None:
@@ -690,6 +839,29 @@ def run_experiment(
     total_seconds = time.perf_counter() - start_total
     final_trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
+    # Evaluate clean (unaugmented, eval-mode) training accuracy on best checkpoint
+    # so overfitting gaps are apples-to-apples even when MixUp/RandomErasing are active.
+    clean_train_acc = best_train_acc
+    if best_ckpt_path.is_file():
+        best_state = torch.load(best_ckpt_path, map_location=device, weights_only=True)
+        model.load_state_dict(best_state["model_state_dict"])
+        model.eval()
+        clean_loader = DataLoader(
+            train_clean_ds,
+            batch_size=spec.batch_size,
+            shuffle=False,
+            num_workers=num_workers,
+            pin_memory=(device.type == "cuda"),
+        )
+        c_corr = 0
+        c_tot = 0
+        with torch.inference_mode():
+            for imgs, lbls in clean_loader:
+                preds = model(imgs.to(device, non_blocking=True)).argmax(dim=1).cpu()
+                c_corr += int((preds == lbls).sum().item())
+                c_tot += lbls.size(0)
+        clean_train_acc = round(c_corr / max(1, c_tot), 6)
+
     csv_path = exp_dir / "history.csv"
     with csv_path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=list(history[0].keys()))
@@ -697,6 +869,7 @@ def run_experiment(
         writer.writerows(history)
     (exp_dir / "history.json").write_text(json.dumps(history, indent=2), encoding="utf-8")
 
+    best_va_acc = float(best_metrics.get("accuracy", 0.0))
     summary = {
         "spec": asdict(spec),
         "environment": {
@@ -714,12 +887,14 @@ def run_experiment(
         "best_epoch": best_epoch,
         "best_train_loss": round(best_train_loss, 6),
         "best_train_accuracy": round(best_train_acc, 6),
+        "clean_train_accuracy": clean_train_acc,
         "best_val_loss": round(best_val_loss, 6),
-        "best_val_accuracy": best_metrics.get("accuracy", 0.0),
+        "best_val_accuracy": best_va_acc,
         "best_val_macro_f1": best_f1,
         "best_val_macro_precision": best_metrics.get("macro_precision", 0.0),
         "best_val_macro_recall": best_metrics.get("macro_recall", 0.0),
-        "train_val_acc_gap": round(best_train_acc - best_metrics.get("accuracy", 0.0), 6),
+        "train_val_acc_gap": round(best_train_acc - best_va_acc, 6),
+        "clean_train_val_gap": round(clean_train_acc - best_va_acc, 6),
         "epochs_ran": len(history),
         "total_training_seconds": round(total_seconds, 2),
         "best_checkpoint": str(best_ckpt_path),
@@ -737,6 +912,7 @@ def write_comparison_table(output_dir: Path) -> list[dict[str, Any]]:
         hist = json.loads((ed / "history.json").read_text(encoding="utf-8"))
         best_row = next(r for r in hist if r["epoch"] == s["best_epoch"])
         tr_acc = float(s.get("best_train_accuracy", best_row["train_accuracy"]))
+        clean_tr_acc = s.get("clean_train_accuracy")
         va_acc = float(s["best_val_accuracy"])
         comparison.append({
             "exp_id": s["spec"]["exp_id"],
@@ -751,9 +927,11 @@ def write_comparison_table(output_dir: Path) -> list[dict[str, Any]]:
             "epochs_ran": s["epochs_ran"],
             "best_train_loss": round(float(s.get("best_train_loss", best_row["train_loss"])), 6),
             "best_train_accuracy": round(tr_acc, 6),
+            "clean_train_accuracy": round(float(clean_tr_acc), 6) if clean_tr_acc is not None else None,
             "best_val_loss": s["best_val_loss"],
             "best_val_accuracy": va_acc,
             "train_val_acc_gap": round(tr_acc - va_acc, 6),
+            "clean_train_val_gap": round(float(clean_tr_acc) - va_acc, 6) if clean_tr_acc is not None else None,
             "best_val_macro_f1": s["best_val_macro_f1"],
             "best_val_macro_precision": s.get("best_val_macro_precision", best_row.get("val_macro_precision", 0.0)),
             "best_val_macro_recall": s.get("best_val_macro_recall", best_row.get("val_macro_recall", 0.0)),
@@ -793,6 +971,8 @@ def run_all_experiments(
         selected = ["exp05", "exp06", "exp07"]
     elif exp_keys == ["ablation224"]:
         selected = ["exp08", "exp09", "exp10", "exp11"]
+    elif exp_keys == ["ablation_p5"]:
+        selected = ["exp12", "exp13", "exp14", "exp15"]
     else:
         selected = exp_keys
 
@@ -814,17 +994,28 @@ def run_all_experiments(
 
     # Save visual sanity batch check grid for preprocessing audit
     if figures_dir is not None:
-        s0 = specs_map[selected[0]]
-        sz = (s0.image_size, s0.image_size)
+        s_sanity = next((specs_map[k] for k in selected if specs_map[k].aug_policy == "robust"), specs_map[selected[0]])
+        sz = (s_sanity.image_size, s_sanity.image_size)
         tr_sanity = RealWasteDataset(
-            "train", s0.model_name, augment=True, image_size=sz,
-            data_dir=data_dir, split_path=split_path, cache_path=cache_path, preloaded_cache=preloaded_cache,
+            "train",
+            s_sanity.model_name,
+            augment=True,
+            aug_policy=s_sanity.aug_policy,
+            random_erasing_p=s_sanity.random_erasing_p,
+            image_size=sz,
+            data_dir=data_dir,
+            split_path=split_path,
+            cache_path=cache_path,
+            preloaded_cache=preloaded_cache,
         )
         va_sanity = RealWasteDataset(
-            "validation", s0.model_name, augment=False, image_size=sz,
+            "validation", s_sanity.model_name, augment=False, image_size=sz,
             data_dir=data_dir, split_path=split_path, cache_path=cache_path, preloaded_cache=preloaded_cache,
         )
-        sanity_path = save_sanity_batch_grid(tr_sanity, va_sanity, Path(figures_dir) / "p4_sanity_train_val_batch.png", seed=seed)
+        prefix = "p5_" if any(k in ("exp12", "exp13", "exp14", "exp15") for k in selected) else "p4_"
+        sanity_path = save_sanity_batch_grid(
+            tr_sanity, va_sanity, Path(figures_dir) / f"{prefix}sanity_train_val_batch.png", seed=seed
+        )
         print(f"Saved preprocessing sanity grid: {sanity_path}")
 
     summaries: list[dict[str, Any]] = []
@@ -864,7 +1055,7 @@ def main() -> None:
         "--experiments",
         nargs="+",
         default=["ablation224"],
-        help="Experiment keys: exp01..exp11, all, mitigation, or ablation224",
+        help="Experiment keys: exp01..exp15, all, mitigation, ablation224, or ablation_p5",
     )
     parser.add_argument("--data-dir", type=Path, default=None)
     parser.add_argument("--split-path", type=Path, default=DEFAULT_SPLIT_PATH)

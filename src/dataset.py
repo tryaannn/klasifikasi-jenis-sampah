@@ -134,6 +134,8 @@ class RealWasteDataset(Dataset):
         model_name: str,
         *,
         augment: bool = False,
+        aug_policy: str = "standard",
+        random_erasing_p: float = 0.0,
         image_size: tuple[int, int] = INPUT_SIZE,
         data_dir: str | Path | None = None,
         split_path: str | Path = DEFAULT_SPLIT_PATH,
@@ -153,6 +155,8 @@ class RealWasteDataset(Dataset):
             split="train" if self.split == "train" else "val",
             augment=augment,
             image_size=self.image_size,
+            aug_policy=aug_policy,
+            random_erasing_p=random_erasing_p,
         )
 
         self.cache = preloaded_cache

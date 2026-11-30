@@ -7,10 +7,12 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 import pytest
+import torch
 
 from src.dataset import RealWasteDataset, build_uint8_cache, resolve_realwaste_root
 from src.evaluate_val import evaluate_validation
-from src.models import CLASS_NAMES
+from src.gradcam import compute_gradcam
+from src.models import CLASS_NAMES, MobileNetV3Small
 from src.train import run_all_experiments
 
 
@@ -124,3 +126,50 @@ def test_end_to_end_ablation_224_and_2stage_smoke(tmp_path: Path) -> None:
     for fig_path in report["figures"].values():
         assert Path(fig_path).is_file()
     assert (out_dir / "val_best_model_evaluation.json").is_file()
+
+
+def test_gradcam_and_ablation_p5_smoke(tmp_path: Path) -> None:
+    raw_dir, split_path, weights_path = _create_synthetic_realwaste(tmp_path, per_class=5)
+    cache_path = tmp_path / "realwaste_224_uint8.npz"
+    out_dir = tmp_path / "results_p5"
+    fig_dir = tmp_path / "figures_p5"
+
+    # Unit check Grad-CAM on partially frozen MobileNetV3-Small
+    m = MobileNetV3Small(num_classes=9, pretrained=False, freeze_backbone=True)
+    m.set_trainable_feature_blocks(2)
+    cam, cls_idx = compute_gradcam(m, torch.rand(1, 3, 224, 224))
+    assert cam.ndim == 2 and cam.shape == (7, 7)
+    assert np.isfinite(cam).all() and cam.min() >= 0.0 and cam.max() <= 1.0
+    assert 0 <= cls_idx < 9
+
+    summaries = run_all_experiments(
+        ["ablation_p5"],
+        data_dir=raw_dir,
+        split_path=split_path,
+        cache_path=cache_path,
+        weights_path=weights_path,
+        output_dir=out_dir,
+        figures_dir=fig_dir,
+        epochs_override=3,
+        stage1_override=1,
+        pretrained_override=False,
+        patience=5,
+        seed=42,
+    )
+    assert len(summaries) == 4
+    assert all(not s["dataset_counts"]["test_used"] for s in summaries)
+    assert all("clean_train_accuracy" in s and "clean_train_val_gap" in s for s in summaries)
+    assert (fig_dir / "p5_sanity_train_val_batch.png").is_file()
+
+    report = evaluate_validation(
+        results_dir=out_dir,
+        figures_dir=fig_dir,
+        data_dir=raw_dir,
+        split_path=split_path,
+        cache_path=cache_path,
+        figure_prefix="p5_",
+        save_gradcam=True,
+    )
+    assert report["test_set_untouched"] is True
+    assert "val_gradcam_audit" in report["figures"]
+    assert Path(report["figures"]["val_gradcam_audit"]).is_file()

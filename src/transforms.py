@@ -35,6 +35,8 @@ def get_transforms(
     split: str = "train",
     augment: bool = False,
     image_size: tuple[int, int] = INPUT_SIZE,
+    aug_policy: str = "standard",
+    random_erasing_p: float = 0.0,
 ) -> Any:
     """Construct composable transform pipeline for training, validation, or testing."""
     if transforms is None:
@@ -44,12 +46,25 @@ def get_transforms(
 
     # Augmentation applied ONLY on training split when augment=True
     if split == "train" and augment:
-        t_list.extend([
-            transforms.RandomResizedCrop(image_size, scale=(0.75, 1.0), ratio=(0.9, 1.1), antialias=True),
-            transforms.RandomHorizontalFlip(p=0.5),
-            transforms.RandomRotation(degrees=15),
-            transforms.ColorJitter(brightness=0.1, contrast=0.1),
-        ])
+        if aug_policy == "robust":
+            t_list.extend([
+                transforms.RandomResizedCrop(image_size, scale=(0.72, 1.0), ratio=(0.88, 1.12), antialias=True),
+                transforms.RandomHorizontalFlip(p=0.5),
+                transforms.RandomAffine(
+                    degrees=15, translate=(0.05, 0.05), scale=(0.95, 1.05), fill=(175, 175, 175)
+                ),
+                transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.15, hue=0.03),
+                transforms.RandomApply([transforms.GaussianBlur(kernel_size=3, sigma=(0.1, 1.0))], p=0.15),
+            ])
+        elif aug_policy == "standard":
+            t_list.extend([
+                transforms.RandomResizedCrop(image_size, scale=(0.75, 1.0), ratio=(0.9, 1.1), antialias=True),
+                transforms.RandomHorizontalFlip(p=0.5),
+                transforms.RandomRotation(degrees=15),
+                transforms.ColorJitter(brightness=0.1, contrast=0.1),
+            ])
+        else:
+            raise ValueError(f"Unknown aug_policy: {aug_policy}")
     else:
         t_list.append(transforms.Resize(image_size, antialias=True))
 
@@ -63,6 +78,9 @@ def get_transforms(
         pass  # [0, 1] scaling is already completed by ToTensor()
     else:
         raise ValueError(f"Unknown model_name: {model_name}")
+
+    if split == "train" and augment and random_erasing_p > 0.0:
+        t_list.append(transforms.RandomErasing(p=float(random_erasing_p), scale=(0.02, 0.12), value="random"))
 
     return transforms.Compose(t_list)
 

@@ -1,0 +1,405 @@
+{
+  "evaluation_split": "validation_only",
+  "test_set_untouched": true,
+  "validation_count": 713,
+  "tta_enabled": true,
+  "reproducibility": {
+    "seed": 42,
+    "torch_version": "2.11.0+cu130",
+    "git_commit": "85752dc"
+  },
+  "best_experiment": {
+    "exp_id": "exp16_mobilenet_224_compact_head",
+    "title": "EXP-16: MobileNetV3 224 FT-2 + Compact Head (128)",
+    "model_name": "mobilenet_v3_small",
+    "head_hidden_dim": 128,
+    "trainable_parameters": 425561,
+    "image_size": 224,
+    "best_epoch": 20,
+    "train_val_acc_gap": 0.141343,
+    "clean_train_accuracy": 0.906522,
+    "clean_train_val_gap": 0.170197
+  },
+  "metrics": {
+    "accuracy": 0.751753,
+    "macro_precision": 0.771244,
+    "macro_recall": 0.764891,
+    "macro_f1": 0.763456,
+    "confusion_matrix": [
+      [
+        44,
+        0,
+        0,
+        6,
+        7,
+        6,
+        6,
+        0,
+        0
+      ],
+      [
+        0,
+        52,
+        0,
+        1,
+        4,
+        0,
+        2,
+        2,
+        1
+      ],
+      [
+        0,
+        0,
+        53,
+        3,
+        0,
+        1,
+        6,
+        0,
+        0
+      ],
+      [
+        1,
+        0,
+        2,
+        106,
+        2,
+        1,
+        7,
+        0,
+        0
+      ],
+      [
+        2,
+        4,
+        0,
+        10,
+        43,
+        2,
+        2,
+        10,
+        1
+      ],
+      [
+        10,
+        0,
+        0,
+        3,
+        0,
+        56,
+        3,
+        3,
+        0
+      ],
+      [
+        1,
+        0,
+        6,
+        33,
+        12,
+        1,
+        81,
+        4,
+        0
+      ],
+      [
+        2,
+        1,
+        1,
+        2,
+        2,
+        2,
+        0,
+        38,
+        0
+      ],
+      [
+        0,
+        1,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        63
+      ]
+    ],
+    "per_class": {
+      "Cardboard": {
+        "precision": 0.733333,
+        "recall": 0.637681,
+        "f1": 0.682171,
+        "support": 69
+      },
+      "Food Organics": {
+        "precision": 0.896552,
+        "recall": 0.83871,
+        "f1": 0.866667,
+        "support": 62
+      },
+      "Glass": {
+        "precision": 0.854839,
+        "recall": 0.84127,
+        "f1": 0.848,
+        "support": 63
+      },
+      "Metal": {
+        "precision": 0.646341,
+        "recall": 0.890756,
+        "f1": 0.749117,
+        "support": 119
+      },
+      "Miscellaneous Trash": {
+        "precision": 0.605634,
+        "recall": 0.581081,
+        "f1": 0.593103,
+        "support": 74
+      },
+      "Paper": {
+        "precision": 0.811594,
+        "recall": 0.746667,
+        "f1": 0.777778,
+        "support": 75
+      },
+      "Plastic": {
+        "precision": 0.757009,
+        "recall": 0.586957,
+        "f1": 0.661224,
+        "support": 138
+      },
+      "Textile Trash": {
+        "precision": 0.666667,
+        "recall": 0.791667,
+        "f1": 0.72381,
+        "support": 48
+      },
+      "Vegetation": {
+        "precision": 0.969231,
+        "recall": 0.969231,
+        "f1": 0.969231,
+        "support": 65
+      }
+    },
+    "nll_loss": 0.738103
+  },
+  "error_analysis": {
+    "weakest_3_classes": [
+      {
+        "class": "Miscellaneous Trash",
+        "precision": 0.605634,
+        "recall": 0.581081,
+        "f1": 0.593103,
+        "support": 74
+      },
+      {
+        "class": "Plastic",
+        "precision": 0.757009,
+        "recall": 0.586957,
+        "f1": 0.661224,
+        "support": 138
+      },
+      {
+        "class": "Cardboard",
+        "precision": 0.733333,
+        "recall": 0.637681,
+        "f1": 0.682171,
+        "support": 69
+      }
+    ],
+    "top_3_confusion_pairs": [
+      {
+        "true_class": "Plastic",
+        "pred_class": "Metal",
+        "count": 33
+      },
+      {
+        "true_class": "Plastic",
+        "pred_class": "Miscellaneous Trash",
+        "count": 12
+      },
+      {
+        "true_class": "Miscellaneous Trash",
+        "pred_class": "Metal",
+        "count": 10
+      }
+    ],
+    "plastic_to_metal_count": 33
+  },
+  "calibration": {
+    "ece_10_bins": 0.038619,
+    "total_samples": 713,
+    "correct_count": 536,
+    "wrong_count": 177,
+    "correct_confidence": {
+      "mean": 0.7891,
+      "median": 0.8497
+    },
+    "wrong_confidence": {
+      "mean": 0.5554,
+      "median": 0.5395
+    },
+    "overconfident_wrong_gt_090": 0,
+    "overconfident_wrong_ratio": 0.0,
+    "reliability_bins": [
+      {
+        "bin_range": [
+          0.2,
+          0.3
+        ],
+        "count": 12,
+        "accuracy": 0.4167,
+        "avg_confidence": 0.2795
+      },
+      {
+        "bin_range": [
+          0.3,
+          0.4
+        ],
+        "count": 38,
+        "accuracy": 0.3158,
+        "avg_confidence": 0.3473
+      },
+      {
+        "bin_range": [
+          0.4,
+          0.5
+        ],
+        "count": 81,
+        "accuracy": 0.5309,
+        "avg_confidence": 0.4555
+      },
+      {
+        "bin_range": [
+          0.5,
+          0.6
+        ],
+        "count": 94,
+        "accuracy": 0.5426,
+        "avg_confidence": 0.5514
+      },
+      {
+        "bin_range": [
+          0.6,
+          0.7
+        ],
+        "count": 69,
+        "accuracy": 0.6812,
+        "avg_confidence": 0.6507
+      },
+      {
+        "bin_range": [
+          0.7,
+          0.8
+        ],
+        "count": 91,
+        "accuracy": 0.7802,
+        "avg_confidence": 0.7478
+      },
+      {
+        "bin_range": [
+          0.8,
+          0.9
+        ],
+        "count": 112,
+        "accuracy": 0.8125,
+        "avg_confidence": 0.8516
+      },
+      {
+        "bin_range": [
+          0.9,
+          1.0
+        ],
+        "count": 216,
+        "accuracy": 1.0,
+        "avg_confidence": 0.9614
+      }
+    ]
+  },
+  "representative_samples": {
+    "correct_examples": [
+      {
+        "file": "Cardboard/Cardboard_456.jpg",
+        "true_label": "Cardboard",
+        "pred_label": "Cardboard",
+        "confidence": 0.9996,
+        "correct": true
+      },
+      {
+        "file": "Plastic/Plastic_136.jpg",
+        "true_label": "Plastic",
+        "pred_label": "Plastic",
+        "confidence": 0.9991,
+        "correct": true
+      },
+      {
+        "file": "Paper/Paper_228.jpg",
+        "true_label": "Paper",
+        "pred_label": "Paper",
+        "confidence": 0.9989,
+        "correct": true
+      },
+      {
+        "file": "Vegetation/Vegetation_161.jpg",
+        "true_label": "Vegetation",
+        "pred_label": "Vegetation",
+        "confidence": 0.997,
+        "correct": true
+      },
+      {
+        "file": "Vegetation/Vegetation_172.jpg",
+        "true_label": "Vegetation",
+        "pred_label": "Vegetation",
+        "confidence": 0.9968,
+        "correct": true
+      }
+    ],
+    "misclassified_examples": [
+      {
+        "file": "Plastic/Plastic_147.jpg",
+        "true_label": "Plastic",
+        "pred_label": "Metal",
+        "confidence": 0.8933,
+        "correct": false
+      },
+      {
+        "file": "Plastic/Plastic_162.jpg",
+        "true_label": "Plastic",
+        "pred_label": "Metal",
+        "confidence": 0.8852,
+        "correct": false
+      },
+      {
+        "file": "Miscellaneous Trash/Miscellaneous Trash_135.jpg",
+        "true_label": "Miscellaneous Trash",
+        "pred_label": "Metal",
+        "confidence": 0.8823,
+        "correct": false
+      },
+      {
+        "file": "Plastic/Plastic_141.jpg",
+        "true_label": "Plastic",
+        "pred_label": "Metal",
+        "confidence": 0.8713,
+        "correct": false
+      },
+      {
+        "file": "Plastic/Plastic_354.jpg",
+        "true_label": "Plastic",
+        "pred_label": "Metal",
+        "confidence": 0.8594,
+        "correct": false
+      }
+    ]
+  },
+  "figures": {
+    "accuracy_f1_curves": "/kaggle/working/p6_figures/p6_training_accuracy_f1_curves.png",
+    "loss_curves": "/kaggle/working/p6_figures/p6_training_loss_curves.png",
+    "val_confusion_matrix": "/kaggle/working/p6_figures/p6_val_confusion_matrix.png",
+    "val_per_class_metrics": "/kaggle/working/p6_figures/p6_val_per_class_metrics.png",
+    "train_val_gap_comparison": "/kaggle/working/p6_figures/p6_train_val_gap_comparison.png",
+    "confidence_calibration": "/kaggle/working/p6_figures/p6_confidence_calibration.png",
+    "val_gradcam_audit": "/kaggle/working/p6_figures/p6_val_gradcam_audit.png"
+  }
+}

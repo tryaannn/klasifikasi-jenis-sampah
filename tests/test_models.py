@@ -120,3 +120,18 @@ def test_verification_artifacts(tmp_path):
         assert 0 < summary["trainable_parameters"] <= summary["total_parameters"]
     assert (tmp_path / "baseline_architecture_summary.json").is_file()
     assert (tmp_path / "mobilenet_architecture_summary.json").is_file()
+
+
+def test_compact_head_mobilenet():
+    compact = MobileNetV3Small(pretrained=False, freeze_backbone=True, head_hidden_dim=128).eval()
+    assert compact.head_hidden_dim == 128
+    assert sum(p.numel() for p in compact.parameters()) == 1002025
+    assert sum(p.numel() for p in compact.parameters() if p.requires_grad) == 75017
+    x = torch.rand(2, 3, 224, 224)
+    with torch.inference_mode():
+        logits = compact(x)
+    assert logits.shape == (2, 9) and torch.isfinite(logits).all()
+    compact.set_trainable_feature_blocks(2)
+    assert sum(p.numel() for p in compact.parameters() if p.requires_grad) == 425561
+    with pytest.raises(ValueError):
+        MobileNetV3Small(pretrained=False, head_hidden_dim=0)

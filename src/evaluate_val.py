@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import time
 from typing import Any
 
 import matplotlib
@@ -15,6 +16,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
 from .dataset import DEFAULT_SPLIT_PATH, RealWasteDataset, load_uint8_cache
@@ -35,7 +37,15 @@ def _load_model_from_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[
     if model_name == "cnn_baseline":
         model = CNNBaseline(num_classes=NUM_CLASSES, dropout=float(ckpt.get("dropout", 0.3)))
     elif model_name == "mobilenet_v3_small":
-        model = MobileNetV3Small(num_classes=NUM_CLASSES, pretrained=False, freeze_backbone=True)
+        head_hidden_dim = ckpt.get("head_hidden_dim")
+        model = MobileNetV3Small(
+            num_classes=NUM_CLASSES,
+            pretrained=False,
+            freeze_backbone=True,
+            head_hidden_dim=int(head_hidden_dim) if head_hidden_dim is not None else None,
+        )
+        if hasattr(model.network.classifier[2], "p") and "dropout" in ckpt:
+            model.network.classifier[2].p = float(ckpt["dropout"])
         unfreeze_n = int(ckpt.get("unfreeze_last_n", 0))
         if unfreeze_n > 0:
             model.set_trainable_feature_blocks(unfreeze_n)
@@ -44,6 +54,125 @@ def _load_model_from_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[
     model.load_state_dict(ckpt["model_state_dict"])
     model.to(device).eval()
     return model, ckpt
+
+
+load_model_from_checkpoint = _load_model_from_checkpoint
+
+
+def predict_probs_batch(
+    model: torch.nn.Module,
+    images: torch.Tensor,
+    *,
+    use_tta: bool = False,
+    crop_frac: float = 0.85,
+) -> torch.Tensor:
+    """Compute softmax probabilities with optional 4-view symmetric TTA."""
+    if not use_tta:
+        return torch.softmax(model(images), dim=1)
+
+    _, _, h, w = images.shape
+    ch = max(1, int(round(h * crop_frac)))
+    cw = max(1, int(round(w * crop_frac)))
+    top = (h - ch) // 2
+    left = (w - cw) // 2
+    center = F.interpolate(
+        images[:, :, top : top + ch, left : left + cw],
+        size=(h, w),
+        mode="bilinear",
+        align_corners=False,
+    )
+    views = (
+        images,
+        torch.flip(images, dims=[3]),
+        center,
+        torch.flip(center, dims=[3]),
+    )
+    probs_sum = torch.zeros((images.size(0), NUM_CLASSES), device=images.device, dtype=torch.float32)
+    for view in views:
+        probs_sum = probs_sum + torch.softmax(model(view), dim=1)
+    return probs_sum / float(len(views))
+
+
+def collect_split_predictions(
+    model: torch.nn.Module,
+    loader: DataLoader,
+    device: torch.device,
+    *,
+    use_tta: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """Run inference over a loader and return y_true, y_pred, confidences, and mean NLL."""
+    all_targets: list[int] = []
+    all_preds: list[int] = []
+    all_confs: list[float] = []
+    nll_sum = 0.0
+    total = 0
+
+    with torch.inference_mode():
+        for images, labels in loader:
+            dev_imgs = images.to(device)
+            dev_lbls = labels.to(device)
+            probs = predict_probs_batch(model, dev_imgs, use_tta=use_tta)
+            confs, preds = probs.max(dim=1)
+            batch_nll = -torch.log(probs[torch.arange(dev_lbls.size(0), device=device), dev_lbls].clamp_min(1e-12))
+            nll_sum += float(batch_nll.sum().item())
+            total += int(dev_lbls.size(0))
+            all_targets.extend(labels.tolist())
+            all_preds.extend(preds.cpu().tolist())
+            all_confs.extend(confs.cpu().tolist())
+
+    return (
+        np.asarray(all_targets, dtype=np.int64),
+        np.asarray(all_preds, dtype=np.int64),
+        np.asarray(all_confs, dtype=np.float64),
+        round(nll_sum / max(1, total), 6),
+    )
+
+
+def build_error_and_sample_analysis(
+    dataset: Any,
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    confs_arr: np.ndarray,
+    metrics: dict[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Build weakest classes, top confusion pairs, and per-sample audit rows."""
+    weakest_3 = sorted(
+        [{"class": c, **vals} for c, vals in metrics["per_class"].items()],
+        key=lambda x: x["f1"],
+    )[:3]
+
+    cm = np.asarray(metrics["confusion_matrix"], dtype=np.int64)
+    pairs = []
+    for i in range(NUM_CLASSES):
+        for j in range(NUM_CLASSES):
+            if i != j and cm[i, j] > 0:
+                pairs.append({
+                    "true_class": CLASS_NAMES[i],
+                    "pred_class": CLASS_NAMES[j],
+                    "count": int(cm[i, j]),
+                })
+    top_3_pairs = sorted(pairs, key=lambda x: -x["count"])[:3]
+    plastic_to_metal = int(cm[CLASS_NAMES.index("Plastic"), CLASS_NAMES.index("Metal")])
+
+    sample_rows = []
+    for ds_idx, ((rel_path, _), t_idx, p_idx, conf) in enumerate(
+        zip(dataset.records, y_true.tolist(), y_pred.tolist(), confs_arr.tolist())
+    ):
+        sample_rows.append({
+            "dataset_index": ds_idx,
+            "file": rel_path,
+            "true_label": CLASS_NAMES[t_idx],
+            "pred_label": CLASS_NAMES[p_idx],
+            "confidence": round(float(conf), 4),
+            "correct": bool(t_idx == p_idx),
+        })
+
+    error_analysis = {
+        "weakest_3_classes": weakest_3,
+        "top_3_confusion_pairs": top_3_pairs,
+        "plastic_to_metal_count": plastic_to_metal,
+    }
+    return error_analysis, sample_rows
 
 
 def compute_calibration_stats(
@@ -120,6 +249,7 @@ def plot_training_curves(
         "exp13_mobilenet_224_ft2_mixup": ("#EA580C", "-"),
         "exp14_mobilenet_224_ft2_robust": ("#16A34A", "-"),
         "exp15_mobilenet_224_ft1_robust": ("#0F172A", "-"),
+        "exp16_mobilenet_224_compact_head": ("#B91C1C", "-"),
     }
 
     fig, axes = plt.subplots(1, 2, figsize=(15.0, 5.8), dpi=300)
@@ -250,6 +380,9 @@ def plot_validation_diagnostics(
     figures_dir: Path,
     *,
     figure_prefix: str = "p4_",
+    split_label: str = "Validation Set (713 Sampel)",
+    cm_filename: str | None = None,
+    cls_filename: str | None = None,
 ) -> tuple[Path, Path]:
     """Generate Confusion Matrix and Per-class Precision/Recall/F1."""
     cm = np.asarray(metrics["confusion_matrix"], dtype=np.int64)
@@ -265,7 +398,7 @@ def plot_validation_diagnostics(
     ax.set_xlabel("Prediksi Model", fontweight="bold")
     ax.set_ylabel("Label Sebenarnya (Ground Truth)", fontweight="bold")
     ax.set_title(
-        f"Confusion Matrix Validation Set (713 Sampel) — {best_title}\n"
+        f"Confusion Matrix {split_label} — {best_title}\n"
         f"Acc: {metrics['accuracy']*100:.2f}% | Macro F1: {metrics['macro_f1']*100:.2f}%",
         fontweight="bold",
         fontsize=10.5,
@@ -281,7 +414,7 @@ def plot_validation_diagnostics(
                 color="white" if cm[i, j] > thresh else "#1E293B",
             )
     plt.tight_layout()
-    cm_fig = figures_dir / f"{figure_prefix}val_confusion_matrix.png"
+    cm_fig = figures_dir / (cm_filename or f"{figure_prefix}val_confusion_matrix.png")
     plt.savefig(cm_fig, bbox_inches="tight")
     plt.close()
 
@@ -301,14 +434,14 @@ def plot_validation_diagnostics(
     ax.set_ylim(0, 108)
     ax.set_ylabel("Skor (%)")
     ax.set_title(
-        f"Precision, Recall, dan F1-Score per Kelas pada Validation Set — {best_title}",
+        f"Precision, Recall, dan F1-Score per Kelas pada {split_label} — {best_title}",
         fontweight="bold",
         fontsize=10.5,
     )
     ax.grid(True, axis="y", linestyle="--", alpha=0.4)
     ax.legend()
     plt.tight_layout()
-    cls_fig = figures_dir / f"{figure_prefix}val_per_class_metrics.png"
+    cls_fig = figures_dir / (cls_filename or f"{figure_prefix}val_per_class_metrics.png")
     plt.savefig(cls_fig, bbox_inches="tight")
     plt.close()
 
@@ -324,6 +457,8 @@ def plot_confidence_calibration(
     figures_dir: Path,
     *,
     figure_prefix: str = "p4_",
+    split_label: str = "Validation Set",
+    cal_filename: str | None = None,
 ) -> Path:
     """Plot confidence histogram (Correct vs Wrong) and 10-bin reliability diagram."""
     correct_mask = (y_true == y_pred)
@@ -364,9 +499,9 @@ def plot_confidence_calibration(
     axes[1].grid(True, linestyle="--", alpha=0.4)
     axes[1].legend(fontsize=8.5)
 
-    plt.suptitle(f"Audit Kalibrasi Confidence Validation Set — {best_title}", fontweight="bold", y=1.02)
+    plt.suptitle(f"Audit Kalibrasi Confidence {split_label} — {best_title}", fontweight="bold", y=1.02)
     plt.tight_layout()
-    cal_fig = figures_dir / f"{figure_prefix}confidence_calibration.png"
+    cal_fig = figures_dir / (cal_filename or f"{figure_prefix}confidence_calibration.png")
     plt.savefig(cal_fig, bbox_inches="tight")
     plt.close()
     return cal_fig
@@ -381,8 +516,11 @@ def evaluate_validation(
     cache_path: Path | None = None,
     figure_prefix: str = "p4_",
     save_gradcam: bool = True,
+    target_exp: str | None = None,
+    use_tta: bool = False,
+    out_json_name: str = "val_best_model_evaluation.json",
 ) -> dict[str, Any]:
-    """Evaluate best model strictly on validation split with calibration and error audit."""
+    """Evaluate best (or target) model strictly on validation split with optional TTA."""
     results_dir = Path(results_dir)
     figures_dir = Path(figures_dir)
     comparison_rows = write_comparison_table(results_dir)
@@ -399,12 +537,20 @@ def evaluate_validation(
         summary = json.loads((ed / "summary.json").read_text(encoding="utf-8"))
         history = json.loads((ed / "history.json").read_text(encoding="utf-8"))
         exp_histories[ed.name] = {"title": summary["spec"]["title"], "history": history}
-        if (ed / "best_model.pt").is_file() and float(summary["best_val_macro_f1"]) > best_f1:
+        if target_exp is not None:
+            if ed.name == target_exp or summary["spec"]["exp_id"] == target_exp:
+                if not (ed / "best_model.pt").is_file():
+                    raise FileNotFoundError(f"Target experiment '{target_exp}' has no best_model.pt")
+                best_exp_dir = ed
+                best_summary = summary
+        elif (ed / "best_model.pt").is_file() and float(summary["best_val_macro_f1"]) > best_f1:
             best_f1 = float(summary["best_val_macro_f1"])
             best_exp_dir = ed
             best_summary = summary
 
-    assert best_exp_dir is not None
+    if best_exp_dir is None:
+        raise FileNotFoundError(f"No matching checkpoint found under {results_dir} (target_exp={target_exp})")
+
     acc_fig, loss_fig = plot_training_curves(exp_histories, figures_dir, figure_prefix=figure_prefix)
     gap_fig = plot_train_val_gap_comparison(comparison_rows, figures_dir, figure_prefix=figure_prefix)
 
@@ -426,64 +572,26 @@ def evaluate_validation(
     )
     val_loader = DataLoader(val_ds, batch_size=32, shuffle=False, num_workers=0)
 
-    all_targets: list[int] = []
-    all_preds: list[int] = []
-    all_confs: list[float] = []
-
-    with torch.inference_mode():
-        for images, labels in val_loader:
-            logits = model(images.to(device))
-            probs = torch.softmax(logits, dim=1)
-            confs, preds = probs.max(dim=1)
-            all_targets.extend(labels.tolist())
-            all_preds.extend(preds.cpu().tolist())
-            all_confs.extend(confs.cpu().tolist())
-
-    y_true = np.asarray(all_targets)
-    y_pred = np.asarray(all_preds)
-    confs_arr = np.asarray(all_confs, dtype=np.float64)
+    y_true, y_pred, confs_arr, val_nll = collect_split_predictions(
+        model, val_loader, device, use_tta=use_tta
+    )
 
     metrics = compute_classification_metrics(y_true, y_pred)
+    metrics["nll_loss"] = val_nll
     calib_stats = compute_calibration_stats(y_true, y_pred, confs_arr)
+    title_suffix = f"{best_summary['spec']['title']} + TTA" if use_tta else best_summary["spec"]["title"]
+    split_label = f"Validation Set ({len(val_ds)} Sampel)"
     cm_fig, cls_fig = plot_validation_diagnostics(
-        metrics, best_summary["spec"]["title"], figures_dir, figure_prefix=figure_prefix
+        metrics, title_suffix, figures_dir, figure_prefix=figure_prefix, split_label=split_label
     )
     cal_fig = plot_confidence_calibration(
-        y_true, y_pred, confs_arr, calib_stats, best_summary["spec"]["title"],
-        figures_dir, figure_prefix=figure_prefix,
+        y_true, y_pred, confs_arr, calib_stats, title_suffix,
+        figures_dir, figure_prefix=figure_prefix, split_label=split_label,
     )
 
-    # Identify 3 weakest classes and top 3 misclassification pairs
-    weakest_3 = sorted(
-        [{"class": c, **vals} for c, vals in metrics["per_class"].items()],
-        key=lambda x: x["f1"],
-    )[:3]
-
-    cm = np.asarray(metrics["confusion_matrix"], dtype=np.int64)
-    pairs = []
-    for i in range(NUM_CLASSES):
-        for j in range(NUM_CLASSES):
-            if i != j and cm[i, j] > 0:
-                pairs.append({
-                    "true_class": CLASS_NAMES[i],
-                    "pred_class": CLASS_NAMES[j],
-                    "count": int(cm[i, j]),
-                })
-    top_3_pairs = sorted(pairs, key=lambda x: -x["count"])[:3]
-    plastic_to_metal = int(cm[CLASS_NAMES.index("Plastic"), CLASS_NAMES.index("Metal")])
-
-    sample_rows = []
-    for ds_idx, ((rel_path, _), t_idx, p_idx, conf) in enumerate(
-        zip(val_ds.records, all_targets, all_preds, all_confs)
-    ):
-        sample_rows.append({
-            "dataset_index": ds_idx,
-            "file": rel_path,
-            "true_label": CLASS_NAMES[t_idx],
-            "pred_label": CLASS_NAMES[p_idx],
-            "confidence": round(float(conf), 4),
-            "correct": bool(t_idx == p_idx),
-        })
+    error_analysis, sample_rows = build_error_and_sample_analysis(
+        val_ds, y_true, y_pred, confs_arr, metrics
+    )
 
     gradcam_fig_str: str | None = None
     if save_gradcam:
@@ -493,7 +601,7 @@ def evaluate_validation(
             sample_rows,
             device,
             figures_dir / f"{figure_prefix}val_gradcam_audit.png",
-            title=f"Audit Grad-CAM Validation Set — {best_summary['spec']['title']}",
+            title=f"Audit Grad-CAM Validation Set — {title_suffix}",
         )
         gradcam_fig_str = str(gradcam_path)
 
@@ -518,6 +626,7 @@ def evaluate_validation(
         "evaluation_split": "validation_only",
         "test_set_untouched": True,
         "validation_count": len(val_ds),
+        "tta_enabled": bool(use_tta),
         "reproducibility": {
             "seed": best_summary["environment"].get("seed", 42),
             "torch_version": torch.__version__,
@@ -527,6 +636,8 @@ def evaluate_validation(
             "exp_id": best_summary["spec"]["exp_id"],
             "title": best_summary["spec"]["title"],
             "model_name": best_summary["spec"]["model_name"],
+            "head_hidden_dim": best_summary["spec"].get("head_hidden_dim"),
+            "trainable_parameters": best_summary.get("model_stats", {}).get("trainable_parameters"),
             "image_size": img_sz,
             "best_epoch": best_summary["best_epoch"],
             "train_val_acc_gap": best_summary.get("train_val_acc_gap"),
@@ -534,11 +645,7 @@ def evaluate_validation(
             "clean_train_val_gap": best_summary.get("clean_train_val_gap"),
         },
         "metrics": metrics,
-        "error_analysis": {
-            "weakest_3_classes": weakest_3,
-            "top_3_confusion_pairs": top_3_pairs,
-            "plastic_to_metal_count": plastic_to_metal,
-        },
+        "error_analysis": error_analysis,
         "calibration": calib_stats,
         "representative_samples": {
             "correct_examples": correct_samples,
@@ -546,10 +653,105 @@ def evaluate_validation(
         },
         "figures": figures_payload,
     }
-    out_json = results_dir / "val_best_model_evaluation.json"
+    out_json = results_dir / out_json_name
     out_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"Validation evaluation saved: {out_json}")
     return report
+
+
+def benchmark_candidates_tta(
+    *,
+    results_dir: Path = DEFAULT_OUTPUT_DIR,
+    data_dir: str | Path | None = None,
+    split_path: Path = DEFAULT_SPLIT_PATH,
+    cache_path: Path | None = None,
+    candidate_exp_ids: list[str] | None = None,
+    out_json_name: str = "val_tta_comparison.json",
+) -> dict[str, Any]:
+    """Compare all available candidate checkpoints on validation split with vs without TTA."""
+    results_dir = Path(results_dir)
+    exp_dirs = sorted(
+        p for p in results_dir.iterdir()
+        if p.is_dir() and (p / "summary.json").is_file() and (p / "best_model.pt").is_file()
+    )
+    if candidate_exp_ids:
+        wanted = set(candidate_exp_ids)
+        exp_dirs = [p for p in exp_dirs if p.name in wanted]
+    if not exp_dirs:
+        raise FileNotFoundError(f"No checkpoints found for TTA comparison under {results_dir}")
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    preloaded = load_uint8_cache(cache_path) if (cache_path is not None and Path(cache_path).is_file()) else None
+    rows: list[dict[str, Any]] = []
+
+    for ed in exp_dirs:
+        summary = json.loads((ed / "summary.json").read_text(encoding="utf-8"))
+        ckpt_path = ed / "best_model.pt"
+        model, ckpt = _load_model_from_checkpoint(ckpt_path, device)
+        img_sz = int(ckpt.get("image_size", summary["spec"].get("image_size", 224)))
+        val_ds = RealWasteDataset(
+            "validation",
+            ckpt["model_name"],
+            augment=False,
+            image_size=(img_sz, img_sz),
+            data_dir=data_dir,
+            split_path=split_path,
+            cache_path=cache_path,
+            preloaded_cache=preloaded,
+            allow_test=False,
+        )
+        val_loader = DataLoader(val_ds, batch_size=32, shuffle=False, num_workers=0)
+
+        for use_tta in (False, True):
+            t0 = time.perf_counter()
+            y_true, y_pred, confs_arr, nll = collect_split_predictions(
+                model, val_loader, device, use_tta=use_tta
+            )
+            elapsed = time.perf_counter() - t0
+            m = compute_classification_metrics(y_true, y_pred)
+            calib = compute_calibration_stats(y_true, y_pred, confs_arr)
+            err, _ = build_error_and_sample_analysis(val_ds, y_true, y_pred, confs_arr, m)
+            clean_tr = summary.get("clean_train_accuracy")
+            clean_gap = round(float(clean_tr) - float(m["accuracy"]), 6) if clean_tr is not None else None
+            rows.append({
+                "exp_id": summary["spec"]["exp_id"],
+                "title": summary["spec"]["title"],
+                "checkpoint": str(ckpt_path),
+                "head_hidden_dim": summary["spec"].get("head_hidden_dim"),
+                "trainable_parameters": summary.get("model_stats", {}).get("trainable_parameters"),
+                "use_tta": use_tta,
+                "tta_views": 4 if use_tta else 1,
+                "val_accuracy": m["accuracy"],
+                "val_macro_f1": m["macro_f1"],
+                "val_macro_precision": m["macro_precision"],
+                "val_macro_recall": m["macro_recall"],
+                "val_nll_loss": nll,
+                "ece_10_bins": calib["ece_10_bins"],
+                "overconfident_wrong_gt_090": calib["overconfident_wrong_gt_090"],
+                "plastic_to_metal_count": err["plastic_to_metal_count"],
+                "clean_train_accuracy": clean_tr,
+                "clean_val_gap": clean_gap,
+                "inference_seconds": round(elapsed, 3),
+            })
+
+    rows.sort(key=lambda r: (-r["val_macro_f1"], r["val_nll_loss"], -r["val_accuracy"]))
+    payload = {
+        "evaluation_split": "validation_only",
+        "test_set_untouched": True,
+        "selection_criterion": "highest_val_macro_f1_then_lowest_nll",
+        "validation_winner": rows[0],
+        "candidates": rows,
+    }
+    out_path = results_dir / out_json_name
+    out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    print(f"Validation TTA benchmark saved: {out_path}")
+    for idx, r in enumerate(rows, 1):
+        print(
+            f"  #{idx}: {r['exp_id']} (tta={r['use_tta']}) -> "
+            f"Macro F1={r['val_macro_f1']*100:.2f}%, Acc={r['val_accuracy']*100:.2f}%, "
+            f"NLL={r['val_nll_loss']:.4f}, ECE={r['ece_10_bins']:.4f}, P->M={r['plastic_to_metal_count']}"
+        )
+    return payload
 
 
 def main() -> None:
@@ -561,6 +763,11 @@ def main() -> None:
     parser.add_argument("--cache-path", type=Path, default=ROOT / "tmp/realwaste_224_uint8.npz")
     parser.add_argument("--figure-prefix", type=str, default="p4_")
     parser.add_argument("--no-gradcam", action="store_true")
+    parser.add_argument("--target-exp", type=str, default=None)
+    parser.add_argument("--use-tta", action="store_true")
+    parser.add_argument("--compare-tta", action="store_true")
+    parser.add_argument("--tta-exps", nargs="+", default=None)
+    parser.add_argument("--out-json-name", type=str, default="val_best_model_evaluation.json")
     args = parser.parse_args()
 
     evaluate_validation(
@@ -571,7 +778,18 @@ def main() -> None:
         cache_path=args.cache_path,
         figure_prefix=args.figure_prefix,
         save_gradcam=not args.no_gradcam,
+        target_exp=args.target_exp,
+        use_tta=args.use_tta,
+        out_json_name=args.out_json_name,
     )
+    if args.compare_tta:
+        benchmark_candidates_tta(
+            results_dir=args.results_dir,
+            data_dir=args.data_dir,
+            split_path=args.split_path,
+            cache_path=args.cache_path,
+            candidate_exp_ids=args.tta_exps,
+        )
 
 
 if __name__ == "__main__":

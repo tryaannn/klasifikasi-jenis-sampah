@@ -10,7 +10,8 @@ import pytest
 import torch
 
 from src.dataset import RealWasteDataset, build_uint8_cache, resolve_realwaste_root
-from src.evaluate_val import evaluate_validation
+from src.eval_test_set import evaluate_test_once
+from src.evaluate_val import benchmark_candidates_tta, evaluate_validation
 from src.gradcam import compute_gradcam
 from src.models import CLASS_NAMES, MobileNetV3Small
 from src.train import run_all_experiments
@@ -173,3 +174,80 @@ def test_gradcam_and_ablation_p5_smoke(tmp_path: Path) -> None:
     assert report["test_set_untouched"] is True
     assert "val_gradcam_audit" in report["figures"]
     assert Path(report["figures"]["val_gradcam_audit"]).is_file()
+
+
+def test_exp16_tta_and_test_evaluation_smoke(tmp_path: Path) -> None:
+    raw_dir, split_path, weights_path = _create_synthetic_realwaste(tmp_path, per_class=5)
+    cache_path = tmp_path / "realwaste_224_uint8.npz"
+    out_dir = tmp_path / "results_p6"
+    fig_dir = tmp_path / "figures_p6"
+    test_out = tmp_path / "results_test"
+
+    summaries = run_all_experiments(
+        ["ablation_p6"],
+        data_dir=raw_dir,
+        split_path=split_path,
+        cache_path=cache_path,
+        weights_path=weights_path,
+        output_dir=out_dir,
+        figures_dir=fig_dir,
+        epochs_override=3,
+        stage1_override=1,
+        pretrained_override=False,
+        patience=5,
+        seed=42,
+    )
+    assert len(summaries) == 1
+    s = summaries[0]
+    assert s["spec"]["exp_id"] == "exp16_mobilenet_224_compact_head"
+    assert s["spec"]["head_hidden_dim"] == 128
+    assert s["model_stats"]["trainable_parameters"] == 425561
+    assert not s["dataset_counts"]["test_used"]
+
+    ckpt_path = out_dir / "exp16_mobilenet_224_compact_head" / "best_model.pt"
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    assert ckpt["head_hidden_dim"] == 128
+
+    val_report = evaluate_validation(
+        results_dir=out_dir,
+        figures_dir=fig_dir,
+        data_dir=raw_dir,
+        split_path=split_path,
+        cache_path=cache_path,
+        figure_prefix="p6_",
+        target_exp="exp16_mobilenet_224_compact_head",
+        use_tta=True,
+        save_gradcam=True,
+    )
+    assert val_report["test_set_untouched"] is True
+    assert val_report["tta_enabled"] is True
+
+    tta_cmp = benchmark_candidates_tta(
+        results_dir=out_dir,
+        data_dir=raw_dir,
+        split_path=split_path,
+        cache_path=cache_path,
+    )
+    assert tta_cmp["test_set_untouched"] is True
+    assert len(tta_cmp["candidates"]) == 2
+    assert {c["use_tta"] for c in tta_cmp["candidates"]} == {False, True}
+
+    test_report = evaluate_test_once(
+        ckpt_path,
+        use_tta=True,
+        data_dir=raw_dir,
+        split_path=split_path,
+        cache_path=cache_path,
+        results_dir=test_out,
+        figures_dir=fig_dir,
+        figure_prefix="test_",
+        save_gradcam=True,
+        selection_reference="synthetic_smoke",
+    )
+    assert test_report["evaluation_split"] == "test_blind_once"
+    assert test_report["test_count"] == 9
+    assert test_report["tta_enabled"] is True
+    assert (test_out / "test_evaluation.json").is_file()
+    assert (test_out / "test_per_class_metrics.csv").is_file()
+    for fig_path in test_report["figures"].values():
+        assert Path(fig_path).is_file()

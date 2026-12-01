@@ -62,6 +62,7 @@ class ExperimentSpec:
     mixup_prob: float = 0.0
     random_erasing_p: float = 0.0
     grad_clip_norm: float = 0.0
+    head_hidden_dim: int | None = None
 
 
 DEFAULT_CLASS_WEIGHTS_PATH = ROOT / "results/model_design/class_weights.json"
@@ -399,6 +400,32 @@ def build_experiment_specs(config: dict[str, Any] | None = None) -> dict[str, Ex
             random_erasing_p=0.20,
             grad_clip_norm=1.0,
         ),
+        "exp16": ExperimentSpec(
+            exp_id="exp16_mobilenet_224_compact_head",
+            title="EXP-16: MobileNetV3 224 FT-2 + Compact Head (128)",
+            model_name="mobilenet_v3_small",
+            optimizer_name="AdamW",
+            lr=1.5e-4,
+            weight_decay=0.04,
+            batch_size=32,
+            max_epochs=28,
+            augment=True,
+            class_weighting=False,
+            pretrained=True,
+            freeze_backbone=True,
+            dropout=0.35,
+            image_size=224,
+            unfreeze_last_n=2,
+            label_smoothing=0.05,
+            use_cosine_lr=True,
+            backbone_lr_mult=1.0 / 3.0,
+            stage1_epochs=8,
+            stage1_lr=1e-3,
+            warmup_epochs=2,
+            val_loss_guard_delta=0.10,
+            grad_clip_norm=1.0,
+            head_hidden_dim=128,
+        ),
     }
 
 
@@ -473,6 +500,7 @@ def instantiate_model(spec: ExperimentSpec, seed: int) -> nn.Module:
             pretrained=spec.pretrained,
             freeze_backbone=spec.freeze_backbone,
             seed=seed,
+            head_hidden_dim=spec.head_hidden_dim,
         )
         if hasattr(model.network.classifier[2], "p"):
             model.network.classifier[2].p = float(spec.dropout)
@@ -810,6 +838,7 @@ def run_experiment(
                     "model_name": spec.model_name,
                     "image_size": spec.image_size,
                     "dropout": spec.dropout,
+                    "head_hidden_dim": spec.head_hidden_dim,
                     "unfreeze_last_n": spec.unfreeze_last_n,
                     "stage1_epochs": spec.stage1_epochs,
                     "epoch": epoch,
@@ -922,6 +951,8 @@ def write_comparison_table(output_dir: Path) -> list[dict[str, Any]]:
             "augment": s["spec"]["augment"],
             "class_weighting": s["spec"]["class_weighting"],
             "unfreeze_last_n": s["spec"].get("unfreeze_last_n", 0),
+            "head_hidden_dim": s["spec"].get("head_hidden_dim"),
+            "trainable_parameters": s.get("model_stats", {}).get("trainable_parameters"),
             "stage1_epochs": s["spec"].get("stage1_epochs", 0),
             "best_epoch": s["best_epoch"],
             "epochs_ran": s["epochs_ran"],
@@ -973,6 +1004,8 @@ def run_all_experiments(
         selected = ["exp08", "exp09", "exp10", "exp11"]
     elif exp_keys == ["ablation_p5"]:
         selected = ["exp12", "exp13", "exp14", "exp15"]
+    elif exp_keys == ["ablation_p6"]:
+        selected = ["exp16"]
     else:
         selected = exp_keys
 
@@ -1012,7 +1045,11 @@ def run_all_experiments(
             "validation", s_sanity.model_name, augment=False, image_size=sz,
             data_dir=data_dir, split_path=split_path, cache_path=cache_path, preloaded_cache=preloaded_cache,
         )
-        prefix = "p5_" if any(k in ("exp12", "exp13", "exp14", "exp15") for k in selected) else "p4_"
+        prefix = (
+            "p6_"
+            if "exp16" in selected
+            else ("p5_" if any(k in ("exp12", "exp13", "exp14", "exp15") for k in selected) else "p4_")
+        )
         sanity_path = save_sanity_batch_grid(
             tr_sanity, va_sanity, Path(figures_dir) / f"{prefix}sanity_train_val_batch.png", seed=seed
         )
@@ -1055,7 +1092,7 @@ def main() -> None:
         "--experiments",
         nargs="+",
         default=["ablation224"],
-        help="Experiment keys: exp01..exp15, all, mitigation, ablation224, or ablation_p5",
+        help="Experiment keys: exp01..exp16, all, mitigation, ablation224, ablation_p5, or ablation_p6",
     )
     parser.add_argument("--data-dir", type=Path, default=None)
     parser.add_argument("--split-path", type=Path, default=DEFAULT_SPLIT_PATH)

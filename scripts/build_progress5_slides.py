@@ -172,14 +172,44 @@ def roadmap(prs, d):
     return s
 
 
+KAGGLE_BASE = "kaggle.com/code/aarlazuardimajid/"
+KAGGLE_NOTEBOOKS = ["realwaste-progress4-training", "realwaste-progress5-training",
+                    "realwaste-progress6-exp16", "realwaste-final-testing"]
+
+
 def patch_closing(slide, d) -> None:
     set_text(find_shape(slide, str(len(d["exps"]))), str(len(d["exps5"])))
     set_text(find_shape(slide, "VAL MACRO F1"), "TEST MACRO F1")
     for sh in slide.shapes:
         if sh.has_text_frame and re.fullmatch(r"\d+,\d+%", sh.text_frame.text):
             set_text(sh, pct(d["test"]["metrics"]["macro_f1"]))
-    notes(slide, "Rekap: 4.752 citra, nol kebocoran grup, 16 eksperimen, dan Macro F1 79,43% pada Blind Test Set. "
+    add_kaggle_links(slide)
+    notes(slide, CLOSING_NOTES)
+
+
+CLOSING_NOTES = ("Rekap: 4.752 citra, nol kebocoran grup, 16 eksperimen, dan Macro F1 79,43% pada Blind Test Set. "
+                 "Notebook Kaggle untuk pelatihan dan pengujian tercantum di bawah dan di Lampiran laporan. "
                  "Lalu sesi tanya jawab.")
+
+
+def add_kaggle_links(slide) -> None:
+    """Kaggle notebooks (same four links as the report's Lampiran); GitHub footer moves down."""
+    find_shape(slide, "github.com/").top = E(6.98)
+    text(slide, 0.6, 6.0, 12, 0.25, "NOTEBOOK KAGGLE  ·  " + KAGGLE_BASE, font=MONO, size=9, color=ORANGE,
+         bold=True, spacing=1)
+    for row in range(2):
+        tb = text(slide, 0.6, 6.25 + row * 0.24, 12, 0.24, "", font=MONO, size=9.5, color=PAPER)
+        p = tb.text_frame.paragraphs[0]
+        for k in range(2):
+            slug = KAGGLE_NOTEBOOKS[row * 2 + k]
+            r = p.add_run()
+            r.text = slug
+            r.hyperlink.address = "https://www." + KAGGLE_BASE + slug
+            b._style_run(r, MONO, 9.5, PAPER, False, False, None)
+            if k == 0:
+                sep = p.add_run()
+                sep.text = "   ·   "
+                b._style_run(sep, MONO, 9.5, GREY, False, False, None)
 
 
 # ----------------------------------------------------------------- new slides (Progres 5)
@@ -632,31 +662,38 @@ def s_integration(prs, d):
     return s
 
 
-def s_conclusion(prs, d, with_suggestions: bool = False):
-    s = prs.slides.add_slide(prs.slide_layouts[6])
-    frame(s, "Kesimpulan", "Lima jawaban dari Progres 1 sampai 5")
+SUGGESTION_BAR = ("tambah data & hard-negative Plastic/Metal, Paper/Cardboard  ·  bandingkan EfficientNet / "
+                  "InceptionV3  ·  uji lintas fasilitas & kamera  ·  aplikasi: mask off, pad_ratio 0,20, 4-view TTA")
+
+
+def conclusion_items(d) -> list[tuple[str, str, str, str]]:
+    """(big number, label, heading, body) per point; same numbers and framing as BAB V 5.1."""
     t = d["test"]
     m = t["metrics"]
     lock = d["lock"]["final_champion"]
     cnn = d["by5"]["exp01_cnn_control"]
-    e16 = d["by5"]["exp16_mobilenet_224_compact_head"]
+    e10 = d["by5"]["exp10_mobilenet_224_2stage_ft"]
+    e16_tta = next(c for c in d["tta"]["candidates"]
+                   if c["exp_id"] == "exp16_mobilenet_224_compact_head" and c["use_tta"])
     top = t["error_analysis"]["top_3_confusion_pairs"]
-    gain = (lock["val_macro_f1"] - cnn["best_val_macro_f1"]) * 100
+    # Same framing as BAB V 5.1: EXP-10 vs CNN without TTA, then the TTA gain on top.
+    gain = (e10["best_val_macro_f1"] - cnn["best_val_macro_f1"]) * 100
+    tta_gain = (lock["val_macro_f1"] - e10["best_val_macro_f1"]) * 100
     gap = abs(lock["val_accuracy"] - m["accuracy"]) * 100
     best_cls = max(m["per_class"].items(), key=lambda kv: kv[1]["f1"])
-    items = [
+    return [
         (pct(m["macro_f1"]), "F1 uji",
          "Transfer learning unggul",
-         f"MobileNetV3-Small 224 px, two-stage FT + TTA: +{num(gain, 2)} poin F1 val di atas CNN kontrol; "
-         f"akurasi uji {pct(m['accuracy'])}."),
+         f"MobileNetV3-Small 224 px, two-stage FT: +{num(gain, 2)} poin F1 val di atas CNN kontrol; "
+         f"TTA +{num(tta_gain, 2)} poin. Akurasi uji {pct(m['accuracy'])}."),
         (f"{num(gap, 2)} poin", "selisih val–uji",
          "Split bebas bocor terbukti",
          f"Split stratified + group-aware (dHash) membuat akurasi val {pct(lock['val_accuracy'])} dan uji "
          f"{pct(m['accuracy'])} nyaris sama."),
-        (pct(e16["clean_train_val_gap"]), "gap EXP-16",
+        (pct(e16_tta["clean_val_gap"]), "gap EXP-16 + TTA",
          "Regularisasi ada batasnya",
-         f"MixUp, augmentasi berat, dan head kecil menyempitkan celah, tapi F1 ikut turun. TTA lebih efektif "
-         f"(ECE uji {num(t['calibration']['ece_10_bins'])})."),
+         f"MixUp, augmentasi berat, dan head kecil menekan celah hingga {pct(e16_tta['clean_val_gap'])}, tapi F1 "
+         f"ikut turun. TTA lebih efektif (ECE uji {num(t['calibration']['ece_10_bins'])})."),
         (str(top[0]["count"]), f"{SHORT.get(top[0]['true_class'], top[0]['true_class'])} → "
                                f"{SHORT.get(top[0]['pred_class'], top[0]['pred_class'])}",
          "Grad-CAM: fokus pada objek",
@@ -666,6 +703,23 @@ def s_conclusion(prs, d, with_suggestions: bool = False):
          "Siap dipakai di aplikasi",
          "Inferensi CPU identik dengan repo, asalkan masking latar tidak merusak objek bening."),
     ]
+
+
+def conclusion_notes(with_suggestions: bool) -> str:
+    return (("[±1,5 menit] " if with_suggestions else "") + "Lima kesimpulan. Satu, transfer learning jauh mengungguli CNN dari nol, dengan Macro F1 uji 79,43%. "
+             "Dua, split bebas bocor terbukti karena akurasi validasi dan uji hanya selisih 0,17 poin. Tiga, "
+             "regularisasi agresif mengecilkan celah tapi menurunkan performa; TTA lebih efektif. Empat, Grad-CAM "
+             "menunjukkan model melihat objek; kesalahan tersisa karena kemiripan material. Lima, model siap dipakai "
+             "di aplikasi pemilah." + (" Saran: menambah data sulit Plastic–Metal dan Paper–Cardboard, membandingkan "
+                                       "arsitektur pralatih yang lebih besar, menguji di fasilitas dan kamera lain, "
+                                       "serta menyamakan konfigurasi aplikasi."
+                                       if with_suggestions else ""))
+
+
+def s_conclusion(prs, d, with_suggestions: bool = False):
+    s = prs.slides.add_slide(prs.slide_layouts[6])
+    frame(s, "Kesimpulan", "Lima jawaban dari Progres 1 sampai 5")
+    items = conclusion_items(d)
     y0, rh = (1.55, 0.87) if with_suggestions else (1.6, 1.04)
     big_pt = 28 if with_suggestions else 32
     for i, (big, lab, head, body) in enumerate(items):
@@ -683,47 +737,46 @@ def s_conclusion(prs, d, with_suggestions: bool = False):
         rect(s, 0.6, 6.0, W - 1.2, 0.82, fill=INK)
         text(s, 0.85, 6.0, W - 1.7, 0.82,
              [[("SARAN →  ", {"font": MONO, "size": SMALL_PT, "color": ORANGE, "bold": True}),
-               ("dataset adaptasi domain dari kamera stasiun pemilah  ·  hard-negative mining Plastic/Metal & "
-                "Paper/Cardboard  ·  aplikasi: mask_background off, pad_ratio 0,20, 4-view TTA", {})]],
+               (SUGGESTION_BAR, {})]],
              font=BODY, size=12.5, color=PAPER, line=1.1, anchor=MSO_ANCHOR.MIDDLE)
-    notes(s, ("[±1,5 menit] " if with_suggestions else "") + "Lima kesimpulan. Satu, transfer learning jauh mengungguli CNN dari nol, dengan Macro F1 uji 79,43%. "
-             "Dua, split bebas bocor terbukti karena akurasi validasi dan uji hanya selisih 0,17 poin. Tiga, "
-             "regularisasi agresif mengecilkan celah tapi menurunkan performa; TTA lebih efektif. Empat, Grad-CAM "
-             "menunjukkan model melihat objek; kesalahan tersisa karena kemiripan material. Lima, model siap dipakai "
-             "di aplikasi pemilah." + (" Saran: dataset adaptasi domain dari kamera pemilah tanpa mencemari test "
-                                       "set, menangani kelas yang mirip, dan menyamakan konfigurasi aplikasi."
-                                       if with_suggestions else ""))
+    notes(s, conclusion_notes(with_suggestions))
     return s
 
 
 def s_suggestions(prs, d):
     s = prs.slides.add_slide(prs.slide_layouts[6])
-    frame(s, "Saran", "Tiga langkah pengembangan berikutnya")
+    frame(s, "Saran", "Empat langkah pengembangan berikutnya")
+    # Same four points, same order, as BAB V 5.2 of the report.
     rows = [
-        ("Dataset adaptasi domain",
-         "Kumpulkan foto sampah fisik dari kamera stasiun pemilah, pada pencahayaan aslinya.",
-         "Dataset terpisah — Blind Test Set RealWaste tetap tidak tercemar."),
-        ("Pisahkan kelas yang mirip",
-         "Plastic vs Metal dan Paper vs Cardboard masih jadi sumber kesalahan utama.",
-         "Hard-negative mining, sensor jarak, dan pencahayaan difus untuk mengurangi pantulan."),
+        ("Tambah data kelas yang mirip",
+         "Data latih terbatas; Plastic–Metal dan Paper–Cardboard masih sumber kesalahan utama.",
+         "Kumpulkan citra baru atau hard-negative mining untuk pasangan tersebut."),
+        ("Bandingkan arsitektur lebih besar",
+         "Kinerja vs biaya komputasi belum diukur di luar MobileNetV3-Small.",
+         "EfficientNet / InceptionV3 dengan split group-aware yang sama."),
+        ("Uji lintas domain",
+         "Seluruh citra RealWaste berasal dari satu fasilitas.",
+         "Uji pada citra dari fasilitas dan kamera lain."),
         ("Samakan konfigurasi aplikasi",
          "Masking latar merusak objek bening; crop terlalu sempit.",
-         "mask_background = false, pad_ratio 0,20, 4-view TTA simetris."),
+         "mask_background = false, pad_ratio 0,20, 4-view TTA, cahaya difus."),
     ]
     heads = [("ARAH", 0.6, 3.6), ("ALASAN", 4.45, 3.9), ("LANGKAH", 8.75, 4.0)]
     for h, x, w in heads:
         text(s, x, 1.7, w, 0.3, h, font=MONO, size=SMALL_PT, color=ORANGE if h == "LANGKAH" else GREY,
              bold=True, spacing=2)
     for i, (k, why, how) in enumerate(rows):
-        y = 2.1 + i * 1.5
+        y = 2.05 + i * 1.18
         hline(s, 0.6, y, W - 1.2, color=INK, weight=1.0)
-        text(s, 0.6, y + 0.15, 0.6, 0.6, f"0{i + 1}", font=DISPLAY, size=28, color=ORANGE)
-        text(s, 1.25, y + 0.2, 2.95, 1.1, k, font=DISPLAY_W, size=18, color=INK, line=1.0)
-        text(s, 4.45, y + 0.22, 3.8, 1.2, why, font=BODY, size=14, color=INK_2, line=1.2)
-        text(s, 8.4, y + 0.15, 0.3, 0.4, "→", font=BODY, size=18, color=ORANGE)
-        text(s, 8.75, y + 0.22, 4.0, 1.2, how, font=BODY, size=15, color=INK, bold=True, line=1.2)
-    notes(s, "Saran: membangun dataset adaptasi domain dari kamera stasiun pemilah tanpa mencemari test set, "
-             "menangani pasangan kelas yang mirip, dan menyamakan konfigurasi aplikasi dengan pipeline evaluasi.")
+        text(s, 0.6, y + 0.12, 0.6, 0.6, f"0{i + 1}", font=DISPLAY, size=26, color=ORANGE)
+        text(s, 1.25, y + 0.16, 2.95, 0.95, k, font=DISPLAY_W, size=17, color=INK, line=1.0)
+        text(s, 4.45, y + 0.18, 3.8, 0.95, why, font=BODY, size=13, color=INK_2, line=1.15)
+        text(s, 8.4, y + 0.12, 0.3, 0.4, "→", font=BODY, size=18, color=ORANGE)
+        text(s, 8.75, y + 0.18, 4.0, 0.95, how, font=BODY, size=14, color=INK, bold=True, line=1.15)
+    notes(s, "Saran, sama dengan BAB V 5.2 laporan: satu, menambah data sulit Plastic–Metal dan Paper–Cardboard "
+             "atau hard-negative mining; dua, membandingkan arsitektur pralatih yang lebih besar seperti EfficientNet "
+             "dengan split yang sama; tiga, menguji di fasilitas dan kamera lain; empat, menyamakan konfigurasi "
+             "aplikasi dengan pipeline evaluasi.")
     return s
 
 
@@ -934,7 +987,13 @@ def main() -> None:
     d = load()
     imgs = b.ImageCache()
     build_full(d, imgs)
-    build_compact(d, imgs)
+    # The compact deck has manual font edits; rebuilding it would drop them.
+    # Text updates go through patch_progress5_ringkas.py instead.
+    if "--rebuild-compact" in sys.argv or not OUT_COMPACT.exists():
+        build_compact(d, imgs)
+    else:
+        print(f"Skipped {OUT_COMPACT.name} (manual edits); run patch_progress5_ringkas.py, "
+              "or pass --rebuild-compact to rebuild it.")
 
 
 if __name__ == "__main__":
